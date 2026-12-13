@@ -1,4 +1,4 @@
-// WILD ZOO DS - Milestone 3 (original game, libnds / BlocksDS)
+// ZOO TYCOON 2 ULTIMATE COLLECTION DS - Milestone 3 (original game, libnds / BlocksDS)
 // Top screen: 3D zoo view.  Bottom screen: touch menus and map.
 #include <nds.h>
 #include <fat.h>
@@ -39,7 +39,7 @@
 #define PG_TITLE 5
 #define PG_INTRO 6
 #define PG_SPLASH 7
-#define STUDIO_NAME "YOUR STUDIO"      // <- put your own studio / team name here (max ~12 letters)
+#define STUDIO_NAME "BLUE FANG STUDIO"      // <- put your own studio / team name here (max ~12 letters)
 
 enum { G_GRASS, G_DIRT, G_SAND, G_SNOW, G_WATER, G_ROCK, G_MUD, G_N };
 enum { O_NONE, O_PATH, O_FENCE, O_TREE, O_FEEDER, O_ENTRANCE, O_FOOD, O_SHOP, O_WC, O_VET, O_LAB,
