@@ -1,4 +1,4 @@
-# Wild Zoo DS (Milestone 4)
+# Wild Zoo DS (Milestone 5)
 Original zoo management game for Nintendo DS (BlocksDS). Top screen: 3D zoo. Bottom screen: touch menus.
 
 ## Modes
@@ -15,7 +15,16 @@ Original zoo management game for Nintendo DS (BlocksDS). Top screen: 3D zoo. Bot
 - Visitors with pathfinding and needs; staff: keepers, vets, janitors, researchers, mechanics, guides
 - Loans, ticket price, 4 seasons, day/night, zoom camera, 3 save slots
 
+## Interface, studio logo and intro
+- Studio splash screen with an original paw emblem: set your own name with `#define STUDIO_NAME` in source/main.c
+- Touch screen is fully graphical (own 5x7 font, icons, wood-and-gold panels): colour map, tool tabs with icons,
+  Money, Staff, Lab (research) and Zoo (animal list with happiness/health bars) pages
+- Original animated intro: dawn gradient, sun rising, animal parade, title slide-in, while the top screen orbits a living demo zoo.
+  Touch or press any button to skip. The menu runs over the same demo zoo.
+
 ## Graphics
+- Thin fences with posts and rails, stone paths with kerbs, grass patches, flowers, bushes, rocks, shimmering water with
+  shore, lamps and benches, distant hills and pines
 - Per-species 3D models built from solid parts (legs, tails, ears, trunks, tusks, manes, horns, fins, wings, beaks),
   cone trees and hip roofs
 - A per-frame vertex budget drops optional detail instead of flickering (the DS limit is 6144 vertices)
