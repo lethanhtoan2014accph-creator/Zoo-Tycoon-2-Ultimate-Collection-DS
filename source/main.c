@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <time.h>
 
@@ -34,7 +35,11 @@
 #define PG_FIN 1
 #define PG_STAFF 2
 #define PG_RES 3
-#define PG_TITLE 4
+#define PG_ANIM 4
+#define PG_TITLE 5
+#define PG_INTRO 6
+#define PG_SPLASH 7
+#define STUDIO_NAME "YOUR STUDIO"      // <- put your own studio / team name here (max ~12 letters)
 
 enum { G_GRASS, G_DIRT, G_SAND, G_SNOW, G_WATER, G_ROCK, G_MUD, G_N };
 enum { O_NONE, O_PATH, O_FENCE, O_TREE, O_FEEDER, O_ENTRANCE, O_FOOD, O_SHOP, O_WC, O_VET, O_LAB,
@@ -139,7 +144,7 @@ static Vi vi[MAXV];
 static int frame, uf, cat, sel, top, page, rot, slot = 1, lscroll, cx = 6, cy = 6, msgt, rsel, ff_money = 50000;
 static int ent_x, ent_y, has_ent, has_clinic, has_lab, has_info, nvis, zoom, crowd_ch = -1, cull;
 static int n_worn, n_broken, n_litter, n_sick, cnt_b[O_N];
-static int mus_ch = -1, mus_on = 1;
+static int mus_ch = -1, mus_on = 1, intro_t, demo_mode, intro_chime, splash_t;
 static char msg[40];
 static bool dirty = true, fat_ok;
 
@@ -199,12 +204,6 @@ static bool pay(int c)
 {
     if (g.money < c) { say("Not enough money!"); sfx(SFX_ERROR); return false; }
     g.money -= c; g.spend += c; return true;
-}
-static void line(int r, const char *fmt, ...)
-{
-    char b[64]; va_list ap;
-    va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
-    printf("\x1b[%d;0H%-31.31s", r, b);
 }
 
 static bool awalk(int x, int y)
@@ -736,10 +735,35 @@ static bool load_game(void)
     return true;
 }
 
+static void build_demo_zoo(void)
+{
+    new_game(1, 0); g.unlocked = 0x7F; g.day = 3; g.ticket = 5;
+    for (int x = 0; x < W; x++) g.obj[7][x] = O_PATH;
+    for (int y = 1; y < 13; y++) g.obj[y][3] = O_PATH;
+    g.obj[7][0] = O_ENTRANCE;
+    for (int x = 6; x <= 12; x++) for (int y = 1; y <= 5; y++) if (x == 6 || x == 12 || y == 1 || y == 5) g.obj[y][x] = O_FENCE;
+    for (int x = 8; x <= 10; x++) for (int y = 3; y <= 4; y++) g.terr[y][x] = G_WATER;
+    g.obj[2][8] = O_FEEDER; g.obj[2][10] = O_TOY; g.obj[2][7] = O_SHELT;
+    for (int x = 6; x <= 11; x++) for (int y = 9; y <= 12; y++) {
+        if (x == 6 || x == 11 || y == 9 || y == 12) g.obj[y][x] = O_FENCE; else g.terr[y][x] = G_SAND;
+    }
+    g.obj[5][4] = O_FOOD; g.obj[5][5] = O_SHOP; g.obj[9][4] = O_WC; g.obj[9][2] = O_INFO; g.obj[5][2] = O_EDU; g.obj[10][4] = O_VET;
+    g.obj[2][2] = O_TREE; g.obj[3][1] = O_TREE; g.obj[11][1] = O_TREE; g.obj[12][5] = O_TREE; g.obj[1][5] = O_TREE; g.obj[8][12] = O_TREE;
+    spawn_an(0, 7, 2, 4, 0); spawn_an(0, 9, 2, 4, 0); spawn_an(1, 9, 4, 4, 0); spawn_an(7, 11, 3, 4, 0);
+    spawn_an(4, 8, 10, 4, 0); spawn_an(6, 9, 11, 4, 0); spawn_an(2, 10, 10, 4, 0); spawn_an(4, 7, 11, 1, 0);
+    for (int i = 0; i < 8; i++) {
+        Vi *v = &vi[i]; memset(v, 0, sizeof *v);
+        v->on = 1; v->x = v->px = 1 + i; v->y = v->py = 7; v->prog = 16; v->life = 999; v->dir = 0; v->hunger = 5; v->fun = 50;
+    }
+    find_places();
+    g.money = 99999;
+}
+
 static void start_game(int mode, int sc)
 {
     new_game(mode, sc);
-    page = PG_MAP; cat = sel = top = 0; consoleClear();
+    demo_mode = 0; zoom = 0; rot = 0;
+    page = PG_MAP; cat = sel = top = 0;
     say(mode == 0 ? "Career: reach the goals (START)" : (mode == 1 ? "Freeform: build anything" : "Challenge started!"));
     sfx(SFX_CLICK);
 }
@@ -777,140 +801,6 @@ static void apply_tool(int x, int y, bool pressed)
         }
     }
     dirty = true;
-}
-
-// ---------------------------------------------------------------- bottom screen UI
-static void draw_map_page(void)
-{
-    int hr = HOUR();
-    line(0, "$%-7d Day %-3d %02d:00 %s", g.money, g.day, hr, (hr >= 8 && hr < 20) ? "OPEN" : "CLOSED");
-    line(1, "V:%-2d R:%-3d A:%-2d %s", count_vi(), g.rep, count_an(), sname[season()]);
-    for (int y = 0; y < W; y++) {
-        char b[2 * W + 1];
-        for (int x = 0; x < W; x++) {
-            b[2 * x] = g.obj[y][x] ? och[g.obj[y][x]] : tch[g.terr[y][x]];
-            b[2 * x + 1] = ' ';
-            if (g.litter[y][x]) b[2 * x + 1] = '%';
-            for (int i = 0; i < MAXV; i++) if (vi[i].on && vi[i].x == x && vi[i].y == y) b[2 * x + 1] = 'o';
-            int a = an_at(x, y);
-            if (a >= 0) b[2 * x + 1] = sp[g.an[a].sp].name[0] | 0x20;
-        }
-        b[2 * W] = 0;
-        line(2 + y, "%s", b);
-    }
-    line(16, "< %-8s > L/R  Zoom %d Slot %d", cat_name[cat], zoom, slot);
-    for (int i = 0; i < 6; i++) {
-        int idx = top + i;
-        if (idx < ncat[cat]) {
-            bool lk = cat == 2 && idx < NSP && !((g.unlocked >> sp[idx].pack) & 1);
-            line(17 + i, "%c%-12s $%d%s", idx == sel ? '>' : ' ', iname(cat, idx), icost(cat, idx), lk ? " LOCKED" : "");
-        }
-        else line(17 + i, "");
-    }
-    line(23, "%s", msg);
-}
-
-static void draw_fin_page(void)
-{
-    static const char *mname[3] = { "CAREER", "FREEFORM", "CHALLENGE" };
-    line(0, "== FINANCE == %s", mname[g.mode]);
-    line(1, "Money $%d", g.money);
-    line(2, "Ticket $%-3d          [-] [+]", g.ticket);
-    line(3, "Loan $%-5d (2%%/day)  [-] [+]", g.loan);
-    line(4, "Today +$%d  -$%d", g.earn, g.spend);
-    line(5, "R%d W%d S%d  %s", g.rep, g.welfare, g.sat, sname[season()]);
-    if (g.mode == 0) line(6, "Scenario %d: %s", g.scn + 1, scn[g.scn].name);
-    else if (g.mode == 1) line(6, "Freeform: no objectives");
-    else line(6, "%s Day %d/%d%s", chal[g.scn].name, g.day, chal[g.scn].days, g.done ? " END" : "");
-    Obj o[5]; int no = objectives(o);
-    for (int i = 0; i < 4; i++) {
-        if (i < no) line(7 + i, "[%c] %-10s %d/%d", o[i].cur >= o[i].tgt ? 'x' : ' ', o[i].l, o[i].cur, o[i].tgt);
-        else line(7 + i, "");
-    }
-    line(11, "-- Animals (Up/Down) --");
-    int idx[MAXA], n = 0;
-    for (int i = 0; i < MAXA; i++) if (g.an[i].on) idx[n++] = i;
-    lscroll = clampi(lscroll, 0, n > 11 ? n - 11 : 0);
-    for (int r = 0; r < 11; r++) {
-        int k = lscroll + r;
-        if (k < n) {
-            An *a = &g.an[idx[k]];
-            line(12 + r, "%-9.9s%c%2dd H%-3d L%-3d B%-3d%c", sp[a->sp].name, a->male ? 'M' : 'F', a->age,
-                 a->happy, a->health, a->hab, a->sick ? '!' : ' ');
-        } else line(12 + r, "");
-    }
-    line(23, "%s", msg);
-}
-
-static void draw_staff_page(void)
-{
-    int pay = g.keep * 25 + g.vet * 35 + g.jan * 18 + g.res * 40 + g.mech * 30 + g.guide * 22;
-    int na = count_an(), fed = na < g.keep * 4 ? na : g.keep * 4;
-    line(0, "== STAFF ==   $%d/day", pay);
-    line(2, "Keepers  %-2d ($25)   [-] [+]", g.keep);
-    line(3, "Vets     %-2d ($35)   [-] [+]", g.vet);
-    line(4, "Janitors %-2d ($18)   [-] [+]", g.jan);
-    line(5, "Research %-2d ($40)   [-] [+]", g.res);
-    line(6, "Mechanic %-2d ($30)   [-] [+]", g.mech);
-    line(7, "Guides   %-2d ($22)   [-] [+]", g.guide);
-    line(9, "-- Workload --");
-    line(10, "Keepers feed %d/%d animals", fed, na);
-    line(11, "Vets: %d sick (cap %d) %s", n_sick, g.vet * 3, has_clinic ? "clinic" : "NO clinic");
-    line(12, "Janitors: %d litter", n_litter);
-    line(13, "Mechanics: %d worn %d broken", n_worn, n_broken);
-    line(14, "Researchers: +%d RP/s", g.res * (has_lab ? 3 : 1));
-    line(15, "Guides: more fun for visitors");
-    line(17, "-- Facilities --");
-    line(18, "Food %d Shop %d WC %d Info %d", cnt_b[O_FOOD], cnt_b[O_SHOP], cnt_b[O_WC], cnt_b[O_INFO]);
-    line(19, "Aid %d Edu %d Toy %d Shelter %d", cnt_b[O_AID], cnt_b[O_EDU], cnt_b[O_TOY], cnt_b[O_SHELT]);
-    line(20, "Vet %d Lab %d Feeder %d", cnt_b[O_VET], cnt_b[O_LAB], cnt_b[O_FEEDER]);
-    line(23, "%s", msg);
-}
-
-static void draw_research_page(void)
-{
-    line(0, "== RESEARCH ==");
-    line(1, "Points: %d (+%d/s)", g.rp, g.res * (has_lab ? 3 : 1));
-    line(2, "Researchers %d  Lab: %s", g.res, has_lab ? "yes" : "NO (3x speed)");
-    line(3, "Touch a pack, touch again to buy");
-    for (int p = 0; p < NPACK; p++) {
-        if ((g.unlocked >> p) & 1) line(4 + p, "%c[x] %-12s", p == rsel ? '>' : ' ', pname[p]);
-        else line(4 + p, "%c[ ] %-12s %3dRP $%d", p == rsel ? '>' : ' ', pname[p], prp[p], pmoney[p]);
-    }
-    line(11, "-- Animals in pack --");
-    int r = 0;
-    for (int i = 0; i < NSP && r < 10; i++)
-        if (sp[i].pack == rsel) line(12 + r++, "  %-12s $%d", sp[i].name, sp[i].price);
-    while (r < 10) line(12 + r++, "");
-    line(23, "%s", msg);
-}
-
-static void draw_title(void)
-{
-    line(0, "=== WILD ZOO DS ===");
-    line(1, "Original zoo sim. Touch a mode:");
-    line(3, "> CAREER (5 scenarios)");
-    line(5, "> FREEFORM");
-    line(6, "  Start money $%-6d [-] [+]", ff_money);
-    line(8, "> CHALLENGE: %s", chal[0].name);
-    line(9, "> CHALLENGE: %s", chal[1].name);
-    line(10, "> CHALLENGE: %s", chal[2].name);
-    line(12, "> CONTINUE slot %d", slot);
-    line(13, "  (X changes slot)");
-    line(15, "START: pages   A: zoom camera");
-    line(16, "L+R+START: back to this menu");
-    line(17, "SELECT save, Y load, B music");
-    line(23, "%s", msg);
-}
-
-static void draw_ui(void)
-{
-    if (page == PG_MAP) draw_map_page();
-    else if (page == PG_FIN) draw_fin_page();
-    else if (page == PG_STAFF) draw_staff_page();
-    else if (page == PG_RES) draw_research_page();
-    else draw_title();
-    dirty = false;
 }
 
 // ---------------------------------------------------------------- top screen 3D
@@ -1060,11 +950,77 @@ static float wpos(int a, int b, int prog) { return (a + (b - a) * (prog > 16 ? 1
 
 static const u32 cullf[3] = { POLY_CULL_NONE, POLY_CULL_BACK, POLY_CULL_FRONT };
 
+// ---- scenery helpers ----------------------------------------------------------------
+static unsigned hsh(int x, int y)
+{
+    unsigned h = (unsigned)x * 73856093u ^ (unsigned)y * 19349663u;
+    h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+    return h;
+}
+static bool is_fence(int x, int y) { return x >= 0 && y >= 0 && x < W && y < W && g.obj[y][x] == O_FENCE && g.wear[y][x] < 100; }
+static bool is_path(int x, int y)  { return x >= 0 && y >= 0 && x < W && y < W && (g.obj[y][x] == O_PATH || g.obj[y][x] == O_ENTRANCE); }
+static bool is_water(int x, int y) { return x >= 0 && y >= 0 && x < W && y < W && g.terr[y][x] == G_WATER; }
+static int clamp255(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+
+// vertical plane (a fence bar), drawn two-sided when culling is on
+static void bar(float x0, float z0, float x1, float z1, float ya, float yb, int r, int gg, int b)
+{
+    glColor3b(r * dm / 100, gg * dm / 100, b * dm / 100);
+    glBegin(GL_QUADS);
+    glVertex3f(x0, ya, z0); glVertex3f(x1, ya, z1); glVertex3f(x1, yb, z1); glVertex3f(x0, yb, z0);
+    vused += 4;
+    if (cull) {
+        glVertex3f(x0, yb, z0); glVertex3f(x1, yb, z1); glVertex3f(x1, ya, z1); glVertex3f(x0, ya, z0);
+        vused += 4;
+    }
+    glEnd();
+}
+
+static void draw_tree(float wx, float wz, int x, int y)
+{
+    static const u8 cc[4][3] = { {34,140,50}, {30,125,45}, {205,115,30}, {205,225,230} };
+    static const u8 pc[4][3] = { {20,100,60}, {18,95,55}, {120,95,40}, {170,200,205} };
+    unsigned h = hsh(x, y); int sn = season();
+    if (h % 3 == 0) {                                       // pine
+        boxd(wx, 0, wz, 0.05f, 0.05f, 0.2f, 95, 65, 35);
+        pyramid(wx, 0.12f, wz, 0.32f, 0.42f, pc[sn][0], pc[sn][1], pc[sn][2]);
+        if (room(80)) pyramid(wx, 0.38f, wz, 0.23f, 0.4f, pc[sn][0] + 10, pc[sn][1] + 14, pc[sn][2] + 6);
+    } else {                                                // broadleaf: trunk, wide crown, lighter top
+        boxd(wx, 0, wz, 0.06f, 0.06f, 0.3f, 100, 70, 40);
+        boxd(wx, 0.22f, wz, 0.27f, 0.27f, 0.2f, cc[sn][0], cc[sn][1], cc[sn][2]);
+        if (room(80)) boxd(wx, 0.4f, wz, 0.19f, 0.19f, 0.16f, clamp255(cc[sn][0] + 16), clamp255(cc[sn][1] + 22), clamp255(cc[sn][2] + 10));
+        if (room(80)) pyramid(wx, 0.55f, wz, 0.12f, 0.12f, clamp255(cc[sn][0] + 24), clamp255(cc[sn][1] + 30), clamp255(cc[sn][2] + 14));
+    }
+}
+
+static void draw_building(float wx, float wz, int o)
+{
+    float H = ohgt[o] * 1.6f;
+    int wr = ocol[o][0], wg = ocol[o][1], wb = ocol[o][2];
+    boxd(wx, 0, wz, 0.32f, 0.32f, H, wr, wg, wb);
+    pyramid(wx, H, wz, 0.42f, 0.22f, wr / 2 + 70, wg / 3 + 25, wb / 3 + 25);       // red-tinted hip roof
+    if (room(120)) {
+        topquad(wx, 0.01f, wz + 0.34f, 0.16f, 0.02f, 0, 0, 0);                       // small ground shadow strip
+        glColor3b(60 * dm / 100, 40 * dm / 100, 30 * dm / 100);                      // door and window on the +z wall
+        glBegin(GL_QUADS);
+        glVertex3f(wx - 0.09f, 0, wz + 0.325f); glVertex3f(wx + 0.09f, 0, wz + 0.325f);
+        glVertex3f(wx + 0.09f, H * 0.55f, wz + 0.325f); glVertex3f(wx - 0.09f, H * 0.55f, wz + 0.325f);
+        glColor3b(190 * dm / 100, 225 * dm / 100, 250 * dm / 100);
+        glVertex3f(wx + 0.14f, H * 0.5f, wz + 0.326f); glVertex3f(wx + 0.27f, H * 0.5f, wz + 0.326f);
+        glVertex3f(wx + 0.27f, H * 0.8f, wz + 0.326f); glVertex3f(wx + 0.14f, H * 0.8f, wz + 0.326f);
+        glEnd();
+        vused += 8;
+    }
+    if (o == O_FOOD && room(60)) { boxd(wx, H * 0.55f, wz + 0.36f, 0.3f, 0.07f, 0.04f, 235, 60, 60); }   // awning
+}
+
 static void draw_scene(void)
 {
     dm = dimtab[HOUR() % 24];
+    if (page == PG_INTRO && intro_t < 60) dm = dm * intro_t / 60;
+    if (page == PG_SPLASH) dm = 0;
     vused = 0;
-    glClearColor(10 * dm / 100, 20 * dm / 100, 31 * dm / 100, 31);
+    glClearColor(12 * dm / 100, 22 * dm / 100, 31 * dm / 100, 31);
     glClearPolyID(63);
     glClearDepth(0x7FFF);
     glViewport(0, 0, 255, 191);
@@ -1079,43 +1035,89 @@ static void draw_scene(void)
     glRotateY(rot);
     if (zoom) glTranslatef(-(cx - W / 2 + 0.5f), 0, -(cy - W / 2 + 0.5f));   // follow the last touched tile
     glPolyFmt(POLY_ALPHA(31) | cullf[cull % 3]);
+    int sn = season();
 
-    // ground: one big grass quad, then only the tiles that differ from grass
+    // surroundings: a darker meadow ring, low rolling hills and pines just beyond the fence line
     int gr, gg, gb; tile_rgb(G_GRASS, &gr, &gg, &gb);
+    topquad(0, -0.05f, 0, 90.0f, 90.0f, gr * 4 / 5, gg * 4 / 5, gb * 4 / 5);
+    for (int i = 0; i < 14; i++) {
+        unsigned h = hsh(i, 99);
+        float ang = (i * 25.7f + (h % 14)) * 3.14159f / 180.0f, rad = 11.5f + (h >> 5) % 20 * 0.1f;
+        if (!room(250)) break;
+        pyramid(rad * cosf(ang), -0.05f, rad * sinf(ang), 1.9f + (h >> 9) % 8 * 0.1f, 0.9f + (h >> 13) % 6 * 0.1f,
+                sn == 3 ? 225 : 70 + (h % 24), sn == 3 ? 232 : 140 + (h >> 3) % 24, sn == 3 ? 236 : 78 + (h >> 7) % 16);
+    }
+    for (int i = 0; i < 22; i++) {
+        unsigned h = hsh(i, 7);
+        float ang = (i * 16.4f + (h % 10)) * 3.14159f / 180.0f, rad = 9.6f + (h >> 4) % 14 * 0.1f;
+        if (!room(300)) break;
+        pyramid(rad * cosf(ang), 0, rad * sinf(ang), 0.4f, 0.9f, sn == 2 ? 150 : 34, sn == 2 ? 110 : 120, sn == 2 ? 44 : 66);
+    }
     topquad(0, -0.02f, 0, W / 2.0f, W / 2.0f, gr, gg, gb);
+
+    // terrain: lighter/darker grass patches, terrain tiles, water with shore and shimmer, stone paths
     for (int y = 0; y < W; y++) for (int x = 0; x < W; x++) {
         float wx = x - W / 2 + 0.5f, wz = y - W / 2 + 0.5f;
-        int o = g.obj[y][x];
-        if (o == O_PATH || o == O_ENTRANCE) flat(wx, wz, ocol[O_PATH][0], ocol[O_PATH][1], ocol[O_PATH][2]);
-        else if (g.terr[y][x] != G_GRASS) { int tr, tg, tb; tile_rgb(g.terr[y][x], &tr, &tg, &tb); flat(wx, wz, tr, tg, tb); }
+        int o = g.obj[y][x], t = g.terr[y][x];
+        unsigned h = hsh(x, y);
+        if (t == G_GRASS && !is_path(x, y)) {
+            if (h % 3 == 0) { int d = (h >> 4) % 2 ? 14 : -12; topquad(wx, 0.002f, wz, 0.5f, 0.5f, clamp255(gr + d), clamp255(gg + d), clamp255(gb + d / 2)); }
+            continue;
+        }
+        if (is_path(x, y)) {
+            int v = (int)(h % 14) - 7;
+            topquad(wx, 0.01f, wz, 0.5f, 0.5f, 178 + v, 160 + v, 128 + v);                     // paving
+            static const s8 nx[4] = { 1, -1, 0, 0 }, nz[4] = { 0, 0, 1, -1 };
+            for (int d = 0; d < 4; d++) if (!is_path(x + nx[d], y + nz[d]))                    // dark kerb on open sides
+                topquad(wx + nx[d] * 0.45f, 0.015f, wz + nz[d] * 0.45f, nx[d] ? 0.05f : 0.5f, nz[d] ? 0.05f : 0.5f, 105, 90, 70);
+            if (room(300) && (h >> 6) % 3 == 0)                                                // a lighter paving stone
+                topquad(wx + ((h >> 8) % 5 - 2) * 0.1f, 0.016f, wz + ((h >> 11) % 5 - 2) * 0.1f, 0.11f, 0.08f, 205 + v, 188 + v, 155 + v);
+            continue;
+        }
+        int tr, tg, tb; tile_rgb(t, &tr, &tg, &tb);
+        if (t == G_WATER) {
+            int sh = (int)(14.0f * sinf(frame * 0.07f + x * 1.3f + y * 0.9f));                  // slow shimmer
+            topquad(wx, 0.004f, wz, 0.5f, 0.5f, clamp255(tr + sh / 2), clamp255(tg + sh), clamp255(tb + sh / 2));
+            static const s8 nx[4] = { 1, -1, 0, 0 }, nz[4] = { 0, 0, 1, -1 };
+            for (int d = 0; d < 4; d++) if (!is_water(x + nx[d], y + nz[d]))                   // sandy shore
+                topquad(wx + nx[d] * 0.45f, 0.008f, wz + nz[d] * 0.45f, nx[d] ? 0.05f : 0.5f, nz[d] ? 0.05f : 0.5f, 215, 205, 160);
+        } else {
+            int v = (int)(h % 16) - 8;
+            topquad(wx, 0.004f, wz, 0.5f, 0.5f, clamp255(tr + v), clamp255(tg + v), clamp255(tb + v));
+        }
+        (void)o;
     }
+
     // structures
     for (int y = 0; y < W; y++) for (int x = 0; x < W; x++) {
         float wx = x - W / 2 + 0.5f, wz = y - W / 2 + 0.5f;
         int o = g.obj[y][x];
         if (!o || o == O_PATH || !room(60)) continue;
-        if (o == O_TREE) {
-            static const u8 cc[4][3] = { {30,130,45}, {30,115,40}, {205,115,30}, {205,225,230} };
-            boxd(wx, 0, wz, 0.07f, 0.07f, 0.3f, 100, 70, 40);
-            pyramid(wx, 0.22f, wz, 0.3f, 0.5f, cc[season()][0], cc[season()][1], cc[season()][2]);
-        } else if (o == O_FENCE) {
-            if (g.wear[y][x] >= 100) box(wx, 0, wz, 0.46f, 0.04f, 200, 60, 50);          // broken
-            else if (g.wear[y][x] >= 40) box(wx, 0, wz, 0.46f, 0.2f, 150, 70, 40);       // worn
-            else box(wx, 0, wz, 0.46f, 0.2f, ocol[o][0], ocol[o][1], ocol[o][2]);
-        } else if (o == O_FEEDER || o == O_TOY) {
-            box(wx, 0, wz, o == O_FEEDER ? 0.2f : 0.13f, o == O_FEEDER ? 0.12f : 0.1f, ocol[o][0], ocol[o][1], ocol[o][2]);
+        if (o == O_TREE) draw_tree(wx, wz, x, y);
+        else if (o == O_FENCE) {
+            bool broken = g.wear[y][x] >= 100, worn = g.wear[y][x] >= 40;
+            if (broken) boxd(wx, 0, wz, 0.05f, 0.05f, 0.1f, 200, 60, 50);
+            else {
+                boxd(wx, 0, wz, 0.045f, 0.045f, 0.3f, worn ? 105 : 92, worn ? 70 : 62, worn ? 42 : 34);
+                int br = worn ? 150 : 170, bg = worn ? 100 : 122, bb = worn ? 60 : 74;
+                if (is_fence(x + 1, y)) { bar(wx, wz, wx + 1, wz, 0.07f, 0.11f, br, bg, bb); bar(wx, wz, wx + 1, wz, 0.19f, 0.23f, br, bg, bb); }
+                if (is_fence(x, y + 1)) { bar(wx, wz, wx, wz + 1, 0.07f, 0.11f, br, bg, bb); bar(wx, wz, wx, wz + 1, 0.19f, 0.23f, br, bg, bb); }
+            }
+        } else if (o == O_FEEDER) {
+            boxd(wx, 0, wz, 0.2f, 0.12f, 0.06f, 130, 90, 50);                                  // trough with food
+            boxd(wx, 0.06f, wz, 0.16f, 0.08f, 0.03f, 150, 190, 70);
+        } else if (o == O_TOY) {
+            boxd(wx, 0, wz, 0.12f, 0.12f, 0.2f, 235, 80, 140);                                 // ball on a stand
+            boxd(wx, 0.2f, wz, 0.08f, 0.08f, 0.08f, 250, 200, 60);
         } else if (o == O_SHELT) {
-            boxd(wx, 0, wz, 0.3f, 0.3f, 0.3f, ocol[o][0], ocol[o][1], ocol[o][2]);
-            pyramid(wx, 0.3f, wz, 0.4f, 0.22f, 110, 65, 40);
+            boxd(wx, 0, wz, 0.3f, 0.3f, 0.28f, 150, 110, 70);
+            pyramid(wx, 0.28f, wz, 0.4f, 0.24f, 110, 65, 40);
         } else if (o == O_ENTRANCE) {
-            boxd(wx - 0.38f, 0, wz, 0.07f, 0.07f, 0.7f, ocol[o][0], ocol[o][1], ocol[o][2]);
-            boxd(wx + 0.38f, 0, wz, 0.07f, 0.07f, 0.7f, ocol[o][0], ocol[o][1], ocol[o][2]);
-            boxd(wx, 0.62f, wz, 0.45f, 0.07f, 0.12f, 240, 220, 60);
-        } else if (o >= O_FOOD) {                                       // buildings: walls + hip roof
-            float H = ohgt[o] * 1.6f;
-            boxd(wx, 0, wz, 0.32f, 0.32f, H, ocol[o][0], ocol[o][1], ocol[o][2]);
-            pyramid(wx, H, wz, 0.42f, 0.2f, ocol[o][0] / 2 + 40, ocol[o][1] / 3, ocol[o][2] / 3);
-        }
+            boxd(wx - 0.4f, 0, wz, 0.07f, 0.07f, 0.75f, 150, 100, 60);
+            boxd(wx + 0.4f, 0, wz, 0.07f, 0.07f, 0.75f, 150, 100, 60);
+            boxd(wx, 0.62f, wz, 0.48f, 0.07f, 0.14f, 235, 200, 60);
+            boxd(wx, 0.76f, wz, 0.5f, 0.09f, 0.05f, 190, 40, 40);
+        } else if (o >= O_FOOD) draw_building(wx, wz, o);
     }
     // animals get as much detail as the remaining budget allows
     int na = count_an(), nv = count_vi();
@@ -1135,10 +1137,690 @@ static void draw_scene(void)
         boxd(vx, 0, vz, 0.07f, 0.07f, 0.2f, vc[v->goal][0], vc[v->goal][1], vc[v->goal][2]);
         if (room(40)) boxd(vx, 0.2f, vz, 0.05f, 0.05f, 0.08f, 240, 200, 160);
     }
-    for (int y = 0; y < W; y++) for (int x = 0; x < W; x++)                 // litter is the lowest priority
+    for (int y = 0; y < W; y++) for (int x = 0; x < W; x++)                 // litter
         if (g.litter[y][x] && room(60)) box(x - W / 2 + 0.7f, 0, y - W / 2 + 0.7f, 0.07f, 0.05f, 120, 90, 60);
-    if (page == PG_MAP && room(40)) box(cx - W / 2 + 0.5f, 0, cy - W / 2 + 0.5f, 0.06f, 0.5f, 255, 255, 255);
+
+    // decoration, lowest priority: flowers, bushes, rocks, lamps and benches
+    for (int y = 0; y < W; y++) for (int x = 0; x < W; x++) {
+        if (!room(120)) break;
+        float wx = x - W / 2 + 0.5f, wz = y - W / 2 + 0.5f;
+        unsigned h = hsh(x, y);
+        int o = g.obj[y][x], t = g.terr[y][x];
+        if (o == O_PATH) {
+            if (h % 9 == 2 && room(200)) { boxd(wx + 0.4f, 0, wz + 0.4f, 0.02f, 0.02f, 0.4f, 60, 60, 70); boxd(wx + 0.4f, 0.4f, wz + 0.4f, 0.05f, 0.05f, 0.06f, 255, 235, 150); }
+            else if (h % 9 == 5 && room(200)) boxd(wx - 0.3f, 0, wz + 0.38f, 0.13f, 0.045f, 0.12f, 130, 90, 50);
+            continue;
+        }
+        if (o != O_NONE || t == G_WATER) continue;
+        if (t == G_GRASS && sn != 3) {
+            if (h % 7 == 1) for (int k = 0; k < 3; k++) {                  // flowers
+                static const u8 fc[4][3] = { {235,70,70}, {250,225,80}, {250,250,250}, {190,110,235} };
+                unsigned q = hsh(x * 3 + k, y * 5 + k);
+                topquad(wx + ((q >> 3) % 7 - 3) * 0.12f, 0.02f, wz + ((q >> 7) % 7 - 3) * 0.12f, 0.035f, 0.035f,
+                        fc[(q >> 11) % 4][0], fc[(q >> 11) % 4][1], fc[(q >> 11) % 4][2]);
+            }
+        }
+        if (t != G_SAND && t != G_SNOW && h % 11 == 3 && room(200))        // bushes
+            pyramid(wx + 0.15f, 0, wz - 0.1f, 0.16f, 0.2f, sn == 2 ? 150 : 30, sn == 2 ? 110 : 120, sn == 2 ? 40 : 48);
+        else if ((t == G_ROCK || h % 13 == 5) && room(200))                // rocks
+            boxd(wx - 0.1f, 0, wz + 0.1f, 0.1f, 0.08f, 0.1f, 130, 130, 135);
+    }
+    if (page == PG_MAP && room(40)) box(cx - W / 2 + 0.5f, 0, cy - W / 2 + 0.5f, 0.05f, 0.5f, 255, 255, 255);
     glFlush(0);
+}
+
+// ---------------------------------------------------------------- bottom screen: software-rendered UI
+// The whole touch screen is drawn into a 256x192 8-bit buffer (own font, icons, buttons) and copied to VRAM.
+static u8 ui[192][256] __attribute__((aligned(4)));
+static u8 *ui_gfx;
+
+enum { C_BLACK, C_PAN_D, C_PAN_M, C_PAN_L, C_BRD_L, C_BRD_D, C_WHITE, C_YELLOW, C_GRAY, C_RED, C_GREEN, C_BLUE,
+       C_ORANGE, C_BROWN, C_SAND, C_SNOW, C_DIRT, C_GRASS1, C_GRASS2, C_GRASS3, C_WATER, C_WATER2, C_ROCK, C_MUD,
+       C_PATH, C_PATH_D, C_TREE_D, C_TREE_L, C_STONE, C_PINK, C_PURPLE, C_YEL2, C_TEAL, C_GOLD, C_GOLD_D, C_GOLD_L,
+       C_WOOD, C_SKIN, C_SKY, C_SKY2, C_DKRED, C_GRAIN, C_N };
+#define C_SP0 64
+#define C_SKYG 100                                                  // 12 smooth sky-gradient colours for the intro
+static const u8 pal_rgb[C_N][3] = {
+    {0,0,0}, {52,34,18}, {104,72,40}, {156,114,66}, {236,208,140}, {28,18,10}, {252,246,228}, {252,222,92},
+    {150,170,156}, {222,72,62}, {84,204,96}, {72,132,224}, {242,152,52}, {140,96,56}, {226,206,142}, {236,242,252},
+    {142,102,62}, {70,162,72}, {60,146,62}, {84,174,82}, {52,112,222}, {96,156,242}, {132,132,138}, {92,66,42},
+    {180,162,130}, {122,106,84}, {24,106,54}, {50,152,72}, {122,122,128}, {238,84,142}, {172,72,202}, {252,228,84},
+    {84,204,182}, {216,178,82}, {150,116,46}, {252,228,140}, {98,66,36}, {240,200,160}, {96,170,236}, {170,210,246},
+    {150,40,36}, {92,62,34} };
+
+static const u8 font5x7[95][5] = {
+    {0x00,0x00,0x00,0x00,0x00}, /*   */
+    {0x00,0x00,0x5F,0x00,0x00}, /* ! */
+    {0x00,0x07,0x00,0x07,0x00}, /* " */
+    {0x14,0x7F,0x14,0x7F,0x14}, /* # */
+    {0x24,0x2A,0x7F,0x2A,0x12}, /* $ */
+    {0x23,0x13,0x08,0x64,0x62}, /* % */
+    {0x36,0x49,0x56,0x20,0x50}, /* & */
+    {0x00,0x08,0x07,0x03,0x00}, /* ' */
+    {0x00,0x1C,0x22,0x41,0x00}, /* ( */
+    {0x00,0x41,0x22,0x1C,0x00}, /* ) */
+    {0x2A,0x1C,0x7F,0x1C,0x2A}, /* sym */
+    {0x08,0x08,0x3E,0x08,0x08}, /* + */
+    {0x00,0x80,0x70,0x30,0x00}, /* , */
+    {0x08,0x08,0x08,0x08,0x08}, /* - */
+    {0x00,0x00,0x60,0x60,0x00}, /* . */
+    {0x20,0x10,0x08,0x04,0x02}, /* sym */
+    {0x3E,0x51,0x49,0x45,0x3E}, /* 0 */
+    {0x00,0x42,0x7F,0x40,0x00}, /* 1 */
+    {0x72,0x49,0x49,0x49,0x46}, /* 2 */
+    {0x21,0x41,0x49,0x4D,0x33}, /* 3 */
+    {0x18,0x14,0x12,0x7F,0x10}, /* 4 */
+    {0x27,0x45,0x45,0x45,0x39}, /* 5 */
+    {0x3C,0x4A,0x49,0x49,0x31}, /* 6 */
+    {0x41,0x21,0x11,0x09,0x07}, /* 7 */
+    {0x36,0x49,0x49,0x49,0x36}, /* 8 */
+    {0x46,0x49,0x49,0x29,0x1E}, /* 9 */
+    {0x00,0x00,0x14,0x00,0x00}, /* : */
+    {0x00,0x40,0x34,0x00,0x00}, /* ; */
+    {0x00,0x08,0x14,0x22,0x41}, /* < */
+    {0x14,0x14,0x14,0x14,0x14}, /* = */
+    {0x00,0x41,0x22,0x14,0x08}, /* > */
+    {0x02,0x01,0x59,0x09,0x06}, /* ? */
+    {0x3E,0x41,0x5D,0x59,0x4E}, /* @ */
+    {0x7E,0x11,0x11,0x11,0x7E}, /* A */
+    {0x7F,0x49,0x49,0x49,0x36}, /* B */
+    {0x3E,0x41,0x41,0x41,0x22}, /* C */
+    {0x7F,0x41,0x41,0x22,0x1C}, /* D */
+    {0x7F,0x49,0x49,0x49,0x41}, /* E */
+    {0x7F,0x09,0x09,0x01,0x01}, /* F */
+    {0x3E,0x41,0x41,0x51,0x32}, /* G */
+    {0x7F,0x08,0x08,0x08,0x7F}, /* H */
+    {0x00,0x41,0x7F,0x41,0x00}, /* I */
+    {0x20,0x40,0x41,0x3F,0x01}, /* J */
+    {0x7F,0x08,0x14,0x22,0x41}, /* K */
+    {0x7F,0x40,0x40,0x40,0x40}, /* L */
+    {0x7F,0x02,0x1C,0x02,0x7F}, /* M */
+    {0x7F,0x04,0x08,0x10,0x7F}, /* N */
+    {0x3E,0x41,0x41,0x41,0x3E}, /* O */
+    {0x7F,0x09,0x09,0x09,0x06}, /* P */
+    {0x3E,0x41,0x51,0x21,0x5E}, /* Q */
+    {0x7F,0x09,0x19,0x29,0x46}, /* R */
+    {0x26,0x49,0x49,0x49,0x32}, /* S */
+    {0x01,0x01,0x7F,0x01,0x01}, /* T */
+    {0x3F,0x40,0x40,0x40,0x3F}, /* U */
+    {0x1F,0x20,0x40,0x20,0x1F}, /* V */
+    {0x3F,0x40,0x38,0x40,0x3F}, /* W */
+    {0x63,0x14,0x08,0x14,0x63}, /* X */
+    {0x07,0x08,0x70,0x08,0x07}, /* Y */
+    {0x61,0x51,0x49,0x45,0x43}, /* Z */
+    {0x00,0x7F,0x41,0x41,0x00}, /* [ */
+    {0x02,0x04,0x08,0x10,0x20}, /* sym */
+    {0x00,0x41,0x41,0x7F,0x00}, /* ] */
+    {0x04,0x02,0x01,0x02,0x04}, /* ^ */
+    {0x40,0x40,0x40,0x40,0x40}, /* _ */
+    {0x00,0x01,0x02,0x04,0x00}, /* ` */
+    {0x20,0x54,0x54,0x54,0x78}, /* a */
+    {0x7F,0x48,0x44,0x44,0x38}, /* b */
+    {0x38,0x44,0x44,0x44,0x28}, /* c */
+    {0x38,0x44,0x44,0x48,0x7F}, /* d */
+    {0x38,0x54,0x54,0x54,0x18}, /* e */
+    {0x08,0x7E,0x09,0x01,0x02}, /* f */
+    {0x18,0xA4,0xA4,0xA4,0x7C}, /* g */
+    {0x7F,0x08,0x04,0x04,0x78}, /* h */
+    {0x00,0x44,0x7D,0x40,0x00}, /* i */
+    {0x40,0x80,0x84,0x7D,0x00}, /* j */
+    {0x7F,0x10,0x28,0x44,0x00}, /* k */
+    {0x00,0x41,0x7F,0x40,0x00}, /* l */
+    {0x7C,0x04,0x78,0x04,0x78}, /* m */
+    {0x7C,0x08,0x04,0x04,0x78}, /* n */
+    {0x38,0x44,0x44,0x44,0x38}, /* o */
+    {0xFC,0x24,0x24,0x24,0x18}, /* p */
+    {0x18,0x24,0x24,0x24,0xFC}, /* q */
+    {0x7C,0x08,0x04,0x04,0x08}, /* r */
+    {0x48,0x54,0x54,0x54,0x24}, /* s */
+    {0x04,0x3F,0x44,0x40,0x20}, /* t */
+    {0x3C,0x40,0x40,0x20,0x7C}, /* u */
+    {0x1C,0x20,0x40,0x20,0x1C}, /* v */
+    {0x3C,0x40,0x30,0x40,0x3C}, /* w */
+    {0x44,0x28,0x10,0x28,0x44}, /* x */
+    {0x1C,0xA0,0xA0,0xA0,0x7C}, /* y */
+    {0x44,0x64,0x54,0x4C,0x44}, /* z */
+    {0x00,0x08,0x36,0x41,0x00}, /* { */
+    {0x00,0x00,0x7F,0x00,0x00}, /* | */
+    {0x00,0x41,0x36,0x08,0x00}, /* } */
+    {0x02,0x01,0x02,0x04,0x02}, /* ~ */
+};
+
+static int ui_fade = 100;                                              // 0..100, used by the intro
+static u16 pal15(int r, int gg, int b) { return RGB15(clamp255(r * ui_fade / 100) >> 3, clamp255(gg * ui_fade / 100) >> 3, clamp255(b * ui_fade / 100) >> 3); }
+static void ui_pal(void)
+{
+    for (int i = 0; i < C_N; i++) BG_PALETTE_SUB[i] = pal15(pal_rgb[i][0], pal_rgb[i][1], pal_rgb[i][2]);
+    for (int i = 0; i < NSP; i++) BG_PALETTE_SUB[C_SP0 + i] = pal15(sp[i].r, sp[i].g, sp[i].b);
+    int r, gg, b; tile_rgb(G_GRASS, &r, &gg, &b);                          // grass follows the season
+    BG_PALETTE_SUB[C_GRASS1] = pal15(r, gg, b);
+    BG_PALETTE_SUB[C_GRASS2] = pal15(r - 12, gg - 14, b - 8);
+    BG_PALETTE_SUB[C_GRASS3] = pal15(r + 14, gg + 14, b + 8);
+    if (page == PG_INTRO) {                                            // dawn: purple night -> orange horizon -> blue day
+        int u = clampi(intro_t * 100 / 520, 0, 100);
+        for (int i = 0; i < 12; i++) {
+            int zr = 26 + (96 - 26) * u / 100, zg = 28 + (170 - 28) * u / 100, zb = 74 + (236 - 74) * u / 100;       // top of sky
+            int hr = 226 + (176 - 226) * u / 100, hg = 96 + (214 - 96) * u / 100, hb = 60 + (246 - 60) * u / 100;   // horizon
+            BG_PALETTE_SUB[C_SKYG + i] = pal15(zr + (hr - zr) * i / 11, zg + (hg - zg) * i / 11, zb + (hb - zb) * i / 11);
+        }
+    }
+}
+
+static void ui_px(int x, int y, int c) { if ((unsigned)x < 256 && (unsigned)y < 192) ui[y][x] = c; }
+static void ui_rect(int x, int y, int w, int h, int c)
+{
+    for (int j = y; j < y + h; j++) {
+        if ((unsigned)j >= 192) continue;
+        for (int i = x; i < x + w; i++) if ((unsigned)i < 256) ui[j][i] = c;
+    }
+}
+static void ui_hline(int x, int y, int w, int c) { ui_rect(x, y, w, 1, c); }
+static void ui_vline(int x, int y, int h, int c) { ui_rect(x, y, 1, h, c); }
+static void ui_bevel(int x, int y, int w, int h, int light, int dark)
+{
+    ui_hline(x, y, w, light); ui_vline(x, y, h, light); ui_hline(x, y + h - 1, w, dark); ui_vline(x + w - 1, y, h, dark);
+}
+static void ui_panel(int x, int y, int w, int h)
+{
+    ui_rect(x, y, w, h, C_PAN_M);
+    for (int j = y + 3; j < y + h - 1; j += 4) ui_hline(x + 1 + (j * 5) % 7, j, w - 2 - (j * 5) % 7, C_GRAIN);     // wood grain
+    ui_bevel(x, y, w, h, C_PAN_L, C_PAN_D);
+}
+
+static void ui_char(int x, int y, char ch, int c, int sc)
+{
+    if (ch < 32 || ch > 126) ch = '?';
+    const u8 *gl = font5x7[ch - 32];
+    for (int cx = 0; cx < 5; cx++) for (int r = 0; r < 8; r++)
+        if ((gl[cx] >> r) & 1) { if (sc == 1) ui_px(x + cx, y + r, c); else ui_rect(x + cx * sc, y + r * sc, sc, sc, c); }
+}
+static int ui_textw(const char *s) { return (int)strlen(s) * 6; }
+static void ui_text(int x, int y, int c, const char *s) { for (; *s; s++, x += 6) ui_char(x, y, *s, c, 1); }
+static void ui_text_big(int x, int y, int c, const char *s, int sc) { for (; *s; s++, x += 6 * sc) ui_char(x, y, *s, c, sc); }
+static void ui_textf(int x, int y, int c, const char *fmt, ...)
+{
+    char b[64]; va_list ap;
+    va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    ui_text(x, y, c, b);
+}
+
+// ---- clickable buttons are registered while drawing, so drawing and hit-testing can never disagree
+typedef struct { s16 x, y, w, h, id; } Btn;
+static Btn btns[96]; static int nbtn;
+static void ui_hit(int x, int y, int w, int h, int id) { if (nbtn < 96) btns[nbtn++] = (Btn){ x, y, w, h, id }; }
+static void ui_button(int x, int y, int w, int h, const char *label, int id, bool active)
+{
+    ui_rect(x, y, w, h, active ? C_GREEN : C_GOLD);
+    ui_bevel(x, y, w, h, active ? C_WHITE : C_GOLD_L, active ? C_TREE_D : C_GOLD_D);
+    ui_text(x + (w - ui_textw(label)) / 2, y + (h - 7) / 2, C_BRD_D, label);
+    ui_hit(x, y, w, h, id);
+}
+static void ui_arrow_button(int x, int y, int w, int h, bool up, int id)
+{
+    ui_rect(x, y, w, h, C_GOLD); ui_bevel(x, y, w, h, C_GOLD_L, C_GOLD_D);
+    int cx = x + w / 2, cy = y + h / 2;
+    for (int i = 0; i < 4; i++) ui_hline(cx - i, up ? cy - 2 + i : cy + 2 - i, 2 * i + 1, C_BRD_D);
+    ui_hit(x, y, w, h, id);
+}
+static void ui_bar(int x, int y, int w, int h, int pct, int col)
+{
+    ui_rect(x, y, w, h, C_BRD_D); ui_rect(x + 1, y + 1, w - 2, h - 2, C_PAN_D);
+    int f = (w - 2) * clampi(pct, 0, 100) / 100;
+    if (f > 0) ui_rect(x + 1, y + 1, f, h - 2, col);
+}
+static int pct_col(int p) { return p >= 60 ? C_GREEN : (p >= 30 ? C_YELLOW : C_RED); }
+static void ui_star(int x, int y, bool on)
+{
+    static const char *st[7] = { "...#...", "..###..", "#######", ".#####.", "..###..", ".##.##.", ".#...#." };
+    for (int r = 0; r < 7; r++) for (int c = 0; c < 7; c++) if (st[r][c] == '#') ui_px(x + c, y + r, on ? C_YELLOW : C_PAN_L);
+}
+
+// ---- 16x16 icons
+static void ui_building(int x, int y, int wall, int roof)
+{
+    ui_rect(x + 2, y + 7, 12, 8, wall);
+    ui_rect(x + 5, y + 2, 6, 2, roof); ui_rect(x + 4, y + 4, 8, 1, roof); ui_rect(x + 3, y + 5, 10, 1, roof); ui_rect(x + 1, y + 6, 14, 1, roof);
+    ui_rect(x + 6, y + 10, 4, 5, C_WOOD); ui_rect(x + 11, y + 9, 2, 2, C_SKY2);
+}
+static void icon_terr(int x, int y, int t)
+{
+    static const u8 tc[G_N] = { C_GRASS1, C_DIRT, C_SAND, C_SNOW, C_WATER, C_ROCK, C_MUD };
+    ui_rect(x + 1, y + 1, 14, 14, tc[t]); ui_bevel(x + 1, y + 1, 14, 14, C_WHITE, C_BRD_D);
+    for (int i = 0; i < 7; i++) {
+        int px = x + 3 + (i * 5) % 11, py = y + 3 + (i * 7) % 10;
+        if (t == G_GRASS) { ui_vline(px, py, 2, C_GRASS3); ui_px(px + 1, py + 1, C_TREE_D); }
+        else if (t == G_WATER) ui_hline(px - 1, py, 3, C_WATER2);
+        else if (t == G_ROCK) ui_rect(px, py, 2, 2, C_GRAY);
+        else if (t == G_MUD) ui_rect(px, py, 2, 1, C_BROWN);
+        else if (t == G_SNOW) ui_px(px, py, C_SKY2);
+        else ui_px(px, py, t == G_SAND ? C_GOLD_L : C_WOOD);
+    }
+}
+static void icon_obj(int x, int y, int o)
+{
+    ui_rect(x, y, 16, 16, C_PAN_D);
+    switch (o) {
+    case O_NONE:                                                   // bulldozer: red cross on a rubble tile
+        ui_rect(x + 1, y + 1, 14, 14, C_STONE);
+        for (int i = 0; i < 12; i++) { ui_px(x + 2 + i, y + 2 + i, C_RED); ui_px(x + 3 + i, y + 2 + i, C_RED); ui_px(x + 13 - i, y + 2 + i, C_RED); ui_px(x + 12 - i, y + 2 + i, C_RED); }
+        break;
+    case O_PATH:
+        ui_rect(x + 1, y + 1, 14, 14, C_PATH); ui_bevel(x + 1, y + 1, 14, 14, C_PATH_D, C_PATH_D);
+        ui_rect(x + 4, y + 4, 3, 2, C_GOLD_L); ui_rect(x + 9, y + 8, 3, 2, C_GOLD_L); ui_px(x + 5, y + 11, C_PATH_D); ui_px(x + 11, y + 4, C_PATH_D);
+        break;
+    case O_FENCE:
+        for (int i = 0; i < 3; i++) ui_rect(x + 2 + i * 5, y + 3, 2, 11, C_WOOD);
+        ui_hline(x + 1, y + 6, 14, C_BROWN); ui_hline(x + 1, y + 10, 14, C_BROWN);
+        break;
+    case O_TREE:
+        ui_rect(x + 7, y + 10, 2, 5, C_WOOD); ui_rect(x + 3, y + 3, 10, 7, C_TREE_D); ui_rect(x + 5, y + 1, 6, 2, C_TREE_D);
+        ui_rect(x + 4, y + 4, 4, 3, C_TREE_L);
+        break;
+    case O_FEEDER:
+        ui_rect(x + 2, y + 9, 12, 4, C_BROWN); ui_rect(x + 3, y + 7, 10, 2, C_GREEN); ui_rect(x + 3, y + 13, 2, 2, C_WOOD); ui_rect(x + 11, y + 13, 2, 2, C_WOOD);
+        break;
+    case O_ENTRANCE:
+        ui_rect(x + 2, y + 4, 3, 11, C_WOOD); ui_rect(x + 11, y + 4, 3, 11, C_WOOD); ui_rect(x + 1, y + 2, 14, 3, C_RED); ui_rect(x + 5, y + 6, 6, 2, C_YELLOW);
+        break;
+    case O_FOOD:  ui_building(x, y, C_ORANGE, C_DKRED); ui_rect(x + 2, y + 7, 12, 2, C_WHITE); break;
+    case O_SHOP:  ui_building(x, y, C_PURPLE, C_DKRED); break;
+    case O_WC:    ui_building(x, y, C_BLUE, C_PAN_L); break;
+    case O_VET:   ui_building(x, y, C_WHITE, C_DKRED); ui_rect(x + 7, y + 8, 2, 5, C_RED); ui_rect(x + 5, y + 10, 6, 1, C_RED); break;
+    case O_LAB:   ui_building(x, y, C_TEAL, C_PAN_L); break;
+    case O_INFO:  ui_building(x, y, C_SKY, C_DKRED); ui_rect(x + 7, y + 9, 2, 2, C_WHITE); ui_rect(x + 7, y + 12, 2, 3, C_WHITE); break;
+    case O_AID:   ui_building(x, y, C_WHITE, C_DKRED); ui_rect(x + 7, y + 8, 2, 6, C_RED); ui_rect(x + 5, y + 10, 6, 2, C_RED); break;
+    case O_EDU:   ui_building(x, y, C_YEL2, C_WOOD); break;
+    case O_TOY:
+        ui_rect(x + 4, y + 3, 8, 8, C_PINK); ui_rect(x + 5, y + 2, 6, 10, C_PINK); ui_rect(x + 5, y + 4, 2, 2, C_WHITE); ui_rect(x + 6, y + 12, 4, 3, C_WOOD);
+        break;
+    case O_SHELT: ui_rect(x + 2, y + 8, 12, 7, C_BROWN); ui_rect(x + 1, y + 5, 14, 3, C_WOOD); ui_rect(x + 3, y + 3, 10, 2, C_WOOD); ui_rect(x + 6, y + 10, 4, 5, C_PAN_D); break;
+    default: break;
+    }
+}
+static void icon_animal_ex(int x, int y, int s, bool bg, int col)
+{
+    const Sp *q = &sp[s]; int c = col >= 0 ? col : C_SP0 + s, dk = col >= 0 ? col : C_BRD_D;
+    if (bg) ui_rect(x, y, 16, 16, C_GRASS2);
+    switch (q->shape) {
+    case 1: ui_rect(x + 3, y + 8, 7, 4, c); ui_rect(x + 9, y + 2, 2, 7, c); ui_rect(x + 9, y + 1, 5, 3, c); ui_rect(x + 3, y + 12, 2, 4, dk); ui_rect(x + 8, y + 12, 2, 4, dk); ui_px(x + 12, y + 2, C_WHITE); break;
+    case 2: ui_rect(x + 1, y + 9, 12, 3, c); ui_rect(x + 12, y + 8, 4, 3, c); ui_rect(x, y + 10, 2, 2, c); ui_rect(x + 3, y + 12, 2, 2, dk); ui_rect(x + 9, y + 12, 2, 2, dk); ui_px(x + 14, y + 8, C_WHITE); break;
+    case 3: ui_rect(x + 2, y + 5, 10, 8, c); ui_rect(x + 11, y + 5, 4, 6, c); ui_rect(x + 3, y + 13, 3, 3, dk); ui_rect(x + 9, y + 13, 3, 3, dk); ui_px(x + 13, y + 6, C_WHITE);
+            if (s == 4 || s == 23) ui_rect(x + 14, y + 9, 2, 5, c);
+            break;
+    case 4: ui_rect(x + 5, y + 6, 6, 6, c); ui_rect(x + 9, y + 2, 4, 4, c); ui_rect(x + 13, y + 3, 3, 1, C_ORANGE); ui_rect(x + 6, y + 12, 1, 4, dk); ui_rect(x + 9, y + 12, 1, 4, dk); ui_px(x + 11, y + 3, C_WHITE); break;
+    default: ui_rect(x + 2, y + 6, 9, 5, c); ui_rect(x + 10, y + 4, 5, 5, c); ui_rect(x + 1, y + 6, 2, 2, c); ui_rect(x + 3, y + 11, 2, 3, dk); ui_rect(x + 9, y + 11, 2, 3, dk); ui_px(x + 13, y + 5, C_WHITE); break;
+    }
+}
+static void icon_animal(int x, int y, int s) { icon_animal_ex(x, y, s, true, -1); }
+static void ui_person(int x, int y, int shirt)
+{
+    ui_rect(x + 5, y + 1, 6, 5, C_SKIN); ui_rect(x + 5, y + 1, 6, 2, C_WOOD); ui_rect(x + 3, y + 6, 10, 7, shirt); ui_rect(x + 4, y + 13, 3, 3, C_BRD_D); ui_rect(x + 9, y + 13, 3, 3, C_BRD_D);
+}
+
+
+// ---- map view: 14x14 cells of 10x10 pixels
+static void ui_map(int mx, int my)
+{
+    static const u8 wallc[O_N] = { 0, 0, 0, 0, 0, 0, C_ORANGE, C_PURPLE, C_BLUE, C_WHITE, C_TEAL, C_SKY, C_WHITE, C_YEL2, 0, 0 };
+    static const u8 vcol[5] = { C_WHITE, C_ORANGE, C_BLUE, C_GRAY, C_PINK };
+    ui_rect(mx - 1, my - 1, W * 10 + 2, W * 10 + 2, C_BRD_D);
+    for (int y = 0; y < W; y++) for (int x = 0; x < W; x++) {
+        int px = mx + x * 10, py = my + y * 10, t = g.terr[y][x], o = g.obj[y][x];
+        unsigned h = hsh(x, y);
+        static const u8 tc[G_N] = { C_GRASS1, C_DIRT, C_SAND, C_SNOW, C_WATER, C_ROCK, C_MUD };
+        int base = t == G_GRASS ? C_GRASS1 + (int)(h % 3) : tc[t];
+        ui_rect(px, py, 10, 10, base);
+        if (t == G_GRASS) {
+            if (season() != 3 && h % 7 == 1) { ui_px(px + 2, py + 3, C_YELLOW); ui_px(px + 7, py + 6, C_PINK); ui_px(px + 4, py + 8, C_WHITE); }
+            if (h % 11 == 3) ui_rect(px + 6, py + 2, 3, 2, C_TREE_L);
+        } else if (t == G_WATER) {
+            ui_hline(px + 1 + (int)(h % 3), py + 3, 4, C_WATER2); ui_hline(px + 4 + (int)(h % 3), py + 7, 4, C_WATER2);
+            if (!is_water(x, y - 1)) ui_hline(px, py, 10, C_SAND);
+            if (!is_water(x, y + 1)) ui_hline(px, py + 9, 10, C_SAND);
+            if (!is_water(x - 1, y)) ui_vline(px, py, 10, C_SAND);
+            if (!is_water(x + 1, y)) ui_vline(px + 9, py, 10, C_SAND);
+        } else if (t == G_ROCK) { ui_rect(px + 2, py + 2, 2, 2, C_GRAY); ui_rect(px + 6, py + 6, 2, 2, C_GRAY); }
+        else if (t == G_MUD) { ui_hline(px + 2, py + 3, 3, C_BROWN); ui_hline(px + 5, py + 7, 3, C_BROWN); }
+        else if (t == G_SAND) { ui_px(px + 3, py + 3, C_GOLD_L); ui_px(px + 7, py + 7, C_GOLD_L); }
+        else if (t == G_SNOW) { ui_px(px + 3, py + 4, C_SKY2); ui_px(px + 7, py + 2, C_SKY2); }
+
+        if (o == O_PATH || o == O_ENTRANCE) {
+            ui_rect(px, py, 10, 10, C_PATH);
+            ui_px(px + 3, py + 3, C_PATH_D); ui_px(px + 7, py + 6, C_PATH_D); ui_px(px + 5, py + 8, C_GOLD_L);
+            if (!is_path(x, y - 1)) ui_hline(px, py, 10, C_PATH_D);
+            if (!is_path(x, y + 1)) ui_hline(px, py + 9, 10, C_PATH_D);
+            if (!is_path(x - 1, y)) ui_vline(px, py, 10, C_PATH_D);
+            if (!is_path(x + 1, y)) ui_vline(px + 9, py, 10, C_PATH_D);
+        }
+        switch (o) {
+        case O_FENCE: {
+            bool broken = g.wear[y][x] >= 100;
+            ui_rect(px + 4, py + 2, 2, 6, broken ? C_RED : C_WOOD);
+            if (!broken) {
+                if (is_fence(x + 1, y)) { ui_hline(px + 6, py + 3, 4, C_BROWN); ui_hline(px + 6, py + 6, 4, C_BROWN); }
+                if (is_fence(x - 1, y)) { ui_hline(px, py + 3, 4, C_BROWN); ui_hline(px, py + 6, 4, C_BROWN); }
+                if (is_fence(x, y + 1)) ui_rect(px + 4, py + 8, 2, 2, C_BROWN);
+                if (is_fence(x, y - 1)) ui_rect(px + 4, py, 2, 2, C_BROWN);
+            }
+            break; }
+        case O_TREE:
+            ui_rect(px + 4, py + 7, 2, 3, C_WOOD); ui_rect(px + 1, py + 1, 8, 6, C_TREE_D); ui_rect(px + 2, py, 6, 1, C_TREE_D); ui_rect(px + 2, py + 2, 3, 2, C_TREE_L);
+            break;
+        case O_FEEDER: ui_rect(px + 2, py + 5, 6, 3, C_BROWN); ui_rect(px + 3, py + 4, 4, 1, C_GREEN); break;
+        case O_TOY:    ui_rect(px + 3, py + 3, 4, 4, C_PINK); ui_px(px + 4, py + 4, C_WHITE); ui_rect(px + 4, py + 7, 2, 2, C_WOOD); break;
+        case O_SHELT:  ui_rect(px + 1, py + 4, 8, 5, C_BROWN); ui_rect(px, py + 2, 10, 2, C_WOOD); ui_rect(px + 4, py + 6, 2, 3, C_PAN_D); break;
+        case O_ENTRANCE: ui_rect(px + 1, py + 1, 2, 9, C_WOOD); ui_rect(px + 7, py + 1, 2, 9, C_WOOD); ui_rect(px + 1, py + 1, 8, 2, C_RED); ui_rect(px + 3, py + 3, 4, 1, C_YELLOW); break;
+        default:
+            if (o >= O_FOOD && o != O_TOY && o != O_SHELT) {
+                ui_rect(px + 1, py + 4, 8, 6, wallc[o]);
+                ui_rect(px + 2, py + 1, 6, 1, C_DKRED); ui_rect(px + 1, py + 2, 8, 1, C_DKRED); ui_rect(px, py + 3, 10, 1, C_DKRED);
+                ui_rect(px + 4, py + 6, 2, 4, C_WOOD);
+                if (o == O_AID || o == O_VET) { ui_rect(px + 7, py + 5, 1, 3, C_RED); ui_rect(px + 6, py + 6, 3, 1, C_RED); }
+            }
+            break;
+        }
+        if (g.litter[y][x]) { ui_px(px + 7, py + 7, C_BROWN); ui_px(px + 2, py + 6, C_WHITE); }
+    }
+    for (int i = 0; i < MAXA; i++) {
+        const An *a = &g.an[i];
+        if (!a->on) continue;
+        int px = mx + a->x * 10, py = my + a->y * 10, f = a->face & 3, c = C_SP0 + a->sp;
+        ui_rect(px + 2, py + 3, 6, 4, c);
+        ui_rect(px + 3 + DX[f] * 4, py + 3 + DY[f] * 4, 3, 3, c);
+        ui_rect(px + 2, py + 7, 1, 2, C_BRD_D); ui_rect(px + 7, py + 7, 1, 2, C_BRD_D);
+        ui_rect(px + 1, py + 1, 2, 2, a->sick ? C_PINK : (a->happy >= 60 ? C_GREEN : (a->happy >= 30 ? C_YELLOW : C_RED)));
+    }
+    for (int i = 0; i < MAXV; i++) {
+        const Vi *v = &vi[i];
+        if (!v->on) continue;
+        int px = mx + v->x * 10, py = my + v->y * 10;
+        ui_rect(px + 4, py + 2, 2, 2, C_SKIN); ui_rect(px + 4, py + 4, 2, 3, vcol[v->goal % 5]);
+    }
+    int cx0 = mx + cx * 10, cy0 = my + cy * 10;
+    ui_bevel(cx0, cy0, 10, 10, C_WHITE, C_WHITE);
+}
+
+// ---- common top and bottom bars
+enum { B_PG0 = 1, B_MENU = 6, B_TAB0 = 10, B_ITEM0 = 20, B_LIST_UP = 30, B_LIST_DN = 31, B_TICKET_M = 40, B_TICKET_P = 41,
+       B_LOAN_M = 42, B_LOAN_P = 43, B_STAFF_M = 50, B_STAFF_P = 60, B_PACK0 = 70, B_NEW_CAREER = 80, B_NEW_FREE = 81,
+       B_FF_M = 82, B_FF_P = 83, B_CH0 = 84, B_CONT = 87, B_SLOT = 88, B_ZOO_UP = 90, B_ZOO_DN = 91 };
+
+static void ui_top(const char *mid)
+{
+    ui_rect(0, 0, 256, 16, C_PAN_D); ui_hline(0, 15, 256, C_BRD_L);
+    ui_textf(6, 4, C_YELLOW, "$%d", g.money);
+    ui_text(58, 4, C_WHITE, mid);
+    int stars = (g.rep + 10) / 20;
+    for (int i = 0; i < 5; i++) ui_star(172 + i * 9, 4, i < stars);
+    ui_button(222, 2, 30, 12, "MENU", B_MENU, false);
+}
+
+static void ui_bottom(int active, const char *info)
+{
+    static const char *lab[5] = { "MAP", "MONEY", "STAFF", "LAB", "ZOO" };
+    ui_rect(0, 160, 256, 32, C_PAN_D); ui_hline(0, 160, 256, C_BRD_L);
+    if (msgt > 0 && msg[0]) ui_text(6, 164, C_YELLOW, msg); else ui_text(6, 164, C_WHITE, info);
+    for (int i = 0; i < 5; i++) ui_button(4 + i * 50, 176, 46, 13, lab[i], B_PG0 + i, i == active);
+}
+
+static void ui_page_map(void)
+{
+    static const char *tabs[3] = { "LAND", "BUILD", "ZOO" };
+    char mid[32]; int hr = HOUR();
+    snprintf(mid, sizeof mid, "Day %d %02d:00 %s", g.day, hr, sname[season()]);
+    ui_top(mid);
+    ui_map(4, 18);
+    for (int i = 0; i < 3; i++) ui_button(148 + i * 35, 18, 34, 16, tabs[i], B_TAB0 + i, i == cat);
+    ui_rect(148, 35, 104, 110, C_PAN_D);
+    for (int i = 0; i < 6; i++) {
+        int idx = top + i, ry = 36 + i * 18;
+        if (idx >= ncat[cat]) break;
+        bool selr = idx == sel, lk = cat == 2 && idx < NSP && !((g.unlocked >> sp[idx].pack) & 1);
+        ui_rect(149, ry, 102, 17, selr ? C_GOLD_D : C_PAN_M); ui_bevel(149, ry, 102, 17, selr ? C_GOLD_L : C_PAN_L, C_BRD_D);
+        if (cat == 0) icon_terr(151, ry, idx); else if (cat == 1) icon_obj(151, ry, idx);
+        else if (idx < NSP) icon_animal(151, ry, idx); else icon_obj(151, ry, O_NONE);
+        ui_text(170, ry + 1, lk ? C_GRAY : C_WHITE, iname(cat, idx));
+        if (lk) ui_text(170, ry + 9, C_RED, "LOCKED");
+        else ui_textf(170, ry + 9, C_YELLOW, "$%d", icost(cat, idx));
+        ui_hit(149, ry, 102, 17, B_ITEM0 + i);
+    }
+    ui_arrow_button(149, 146, 50, 12, true, B_LIST_UP);
+    ui_arrow_button(201, 146, 50, 12, false, B_LIST_DN);
+    char info[40]; snprintf(info, sizeof info, "%s $%d  V:%d A:%d", iname(cat, sel), icost(cat, sel), count_vi(), count_an());
+    ui_bottom(PG_MAP, info);
+}
+
+static void ui_stat_bar(int x, int y, int w, const char *label, int pct)
+{
+    ui_text(x, y, C_GRAY, label);
+    ui_bar(x, y + 9, w, 9, pct, pct_col(pct));
+    ui_textf(x + w / 2 - 9, y + 10, C_WHITE, "%d", clampi(pct, 0, 100));
+}
+
+static void ui_page_fin(void)
+{
+    static const char *mname[3] = { "Career", "Freeform", "Challenge" };
+    ui_top(mname[g.mode]);
+    ui_panel(4, 18, 248, 36);
+    ui_text(10, 22, C_GRAY, "Money"); ui_textf(52, 22, C_YELLOW, "$%d", g.money);
+    ui_textf(120, 22, C_GREEN, "In +$%d", g.earn); ui_textf(188, 22, C_RED, "Out -$%d", g.spend);
+    ui_text(10, 38, C_GRAY, "Ticket");
+    ui_button(46, 35, 14, 14, "-", B_TICKET_M, false); ui_textf(66, 38, C_WHITE, "$%d", g.ticket); ui_button(94, 35, 14, 14, "+", B_TICKET_P, false);
+    ui_text(130, 38, C_GRAY, "Loan");
+    ui_button(160, 35, 14, 14, "-", B_LOAN_M, false); ui_textf(180, 38, C_WHITE, "$%d", g.loan); ui_button(226, 35, 14, 14, "+", B_LOAN_P, false);
+    ui_panel(4, 56, 248, 30);
+    ui_stat_bar(10, 59, 70, "Reputation", g.rep); ui_stat_bar(92, 59, 70, "Welfare", g.welfare); ui_stat_bar(174, 59, 70, "Guests", g.sat);
+    ui_panel(4, 88, 248, 70);
+    Obj o[5]; int no = objectives(o);
+    if (g.mode == 0) ui_textf(10, 92, C_YELLOW, "Scenario %d: %s", g.scn + 1, scn[g.scn].name);
+    else if (g.mode == 1) ui_text(10, 92, C_YELLOW, "Freeform: build anything!");
+    else ui_textf(10, 92, C_YELLOW, "%s  Day %d/%d%s", chal[g.scn].name, g.day, chal[g.scn].days, g.done ? " - END" : "");
+    for (int i = 0; i < no && i < 4; i++) {
+        int ry = 104 + i * 13; bool ok = o[i].cur >= o[i].tgt;
+        ui_rect(10, ry, 9, 9, C_BRD_D); ui_rect(11, ry + 1, 7, 7, ok ? C_GREEN : C_PAN_D);
+        ui_text(24, ry + 1, ok ? C_GREEN : C_WHITE, o[i].l);
+        ui_bar(96, ry, 96, 9, o[i].tgt ? o[i].cur * 100 / o[i].tgt : 100, ok ? C_GREEN : C_GOLD);
+        ui_textf(198, ry + 1, C_WHITE, "%d/%d", o[i].cur, o[i].tgt);
+    }
+    char info[40]; snprintf(info, sizeof info, "Season: %s   Animals: %d", sname[season()], count_an());
+    ui_bottom(PG_FIN, info);
+}
+
+static void ui_page_staff(void)
+{
+    static const char *nm[6] = { "Keepers", "Vets", "Janitors", "Researchers", "Mechanics", "Guides" };
+    static const int sal[6] = { 25, 35, 18, 40, 30, 22 };
+    static const u8 shirt[6] = { C_GREEN, C_WHITE, C_ORANGE, C_TEAL, C_BLUE, C_PURPLE };
+    u8 *cnt[6] = { &g.keep, &g.vet, &g.jan, &g.res, &g.mech, &g.guide };
+    int pay = 0; for (int i = 0; i < 6; i++) pay += *cnt[i] * sal[i];
+    char mid[32]; snprintf(mid, sizeof mid, "Staff  $%d/day", pay);
+    ui_top(mid);
+    for (int i = 0; i < 6; i++) {
+        int ry = 18 + i * 19;
+        ui_panel(4, ry, 248, 18);
+        ui_person(6, ry + 1, shirt[i]);
+        ui_text(26, ry + 5, C_WHITE, nm[i]); ui_textf(104, ry + 5, C_GRAY, "$%d/day", sal[i]);
+        ui_button(180, ry + 2, 14, 14, "-", B_STAFF_M + i, false);
+        ui_textf(200, ry + 5, C_YELLOW, "%d", *cnt[i]);
+        ui_button(222, ry + 2, 14, 14, "+", B_STAFF_P + i, false);
+    }
+    int na = count_an(), fed = na < g.keep * 4 ? na : g.keep * 4;
+    ui_panel(4, 133, 248, 25);
+    ui_textf(10, 136, fed >= na ? C_GREEN : C_RED, "Feed %d/%d", fed, na);
+    ui_textf(76, 136, n_sick > g.vet * 3 ? C_RED : C_WHITE, "Sick %d/%d", n_sick, g.vet * 3);
+    ui_textf(142, 136, n_litter > 4 ? C_RED : C_WHITE, "Litter %d", n_litter);
+    ui_textf(200, 136, n_broken ? C_RED : C_WHITE, "Worn %d/%d", n_worn, n_broken);
+    ui_textf(10, 147, C_WHITE, "Research +%d/s", g.res * (has_lab ? 3 : 1));
+    ui_textf(110, 147, has_clinic ? C_GREEN : C_RED, "Clinic:%s", has_clinic ? "yes" : "NO");
+    ui_textf(188, 147, has_lab ? C_GREEN : C_GRAY, "Lab:%s", has_lab ? "yes" : "no");
+    ui_bottom(PG_STAFF, "Keepers feed 4 animals each");
+}
+
+static void ui_page_res(void)
+{
+    char mid[32]; snprintf(mid, sizeof mid, "Research %d pts", g.rp);
+    ui_top(mid);
+    ui_text(8, 20, C_GRAY, "Points per second:"); ui_textf(116, 20, C_YELLOW, "+%d", g.res * (has_lab ? 3 : 1));
+    ui_textf(150, 20, has_lab ? C_GREEN : C_GRAY, has_lab ? "Lab built" : "Build a lab: x3");
+    for (int p = 0; p < NPACK; p++) {
+        int ry = 31 + p * 15; bool un = (g.unlocked >> p) & 1, sl = p == rsel;
+        ui_rect(4, ry, 248, 14, sl ? C_GOLD_D : C_PAN_M); ui_bevel(4, ry, 248, 14, sl ? C_GOLD_L : C_PAN_L, C_BRD_D);
+        ui_rect(8, ry + 3, 8, 8, C_BRD_D); ui_rect(9, ry + 4, 6, 6, un ? C_GREEN : C_PAN_D);
+        ui_text(22, ry + 3, un ? C_WHITE : C_GRAY, pname[p]);
+        if (un) ui_text(150, ry + 3, C_GREEN, "Researched");
+        else ui_textf(150, ry + 3, g.rp >= prp[p] ? C_YELLOW : C_RED, "%dRP  $%d", prp[p], pmoney[p]);
+        ui_hit(4, ry, 248, 14, B_PACK0 + p);
+    }
+    int ix = 8;
+    for (int i = 0; i < NSP; i++) if (sp[i].pack == rsel) { icon_animal(ix, 138, i); ix += 18; }
+    ui_text(ix + 6, 142, C_GRAY, "Tap pack twice to buy");
+    ui_bottom(PG_RES, "Packs unlock new animals");
+}
+
+static void ui_page_zoo(void)
+{
+    char mid[32]; snprintf(mid, sizeof mid, "Animals: %d", count_an());
+    ui_top(mid);
+    int idx[MAXA], n = 0;
+    for (int i = 0; i < MAXA; i++) if (g.an[i].on) idx[n++] = i;
+    lscroll = clampi(lscroll, 0, n > 8 ? n - 8 : 0);
+    ui_text(30, 19, C_GRAY, "Name"); ui_text(100, 19, C_GRAY, "Age"); ui_text(134, 19, C_GRAY, "Happy"); ui_text(188, 19, C_GRAY, "Health");
+    for (int r = 0; r < 8; r++) {
+        int k = lscroll + r, ry = 28 + r * 16;
+        ui_panel(4, ry, 232, 15);
+        if (k >= n) continue;
+        const An *a = &g.an[idx[k]];
+        icon_animal(6, ry - 1, a->sp);
+        ui_text(24, ry + 4, C_WHITE, sp[a->sp].name);
+        ui_textf(100, ry + 4, C_GRAY, "%c%dd", a->male ? 'M' : 'F', a->age);
+        ui_bar(134, ry + 3, 48, 9, a->happy, pct_col(a->happy));
+        ui_bar(188, ry + 3, 42, 9, a->health, pct_col(a->health));
+        if (a->sick) ui_text(228, ry + 4, C_PINK, "!");
+    }
+    ui_arrow_button(238, 28, 14, 56, true, B_ZOO_UP);
+    ui_arrow_button(238, 88, 14, 56, false, B_ZOO_DN);
+    ui_bottom(PG_ANIM, "! = sick (needs a vet)");
+}
+
+static void ui_page_title(void)
+{
+    ui_rect(0, 0, 256, 192, C_SKY);
+    ui_rect(0, 38, 256, 22, C_SKY2);
+    for (int i = 0; i < 6; i++) { ui_rect(i * 46 - 10, 52 - (i % 3) * 6, 60, 30, C_GRASS3); }
+    ui_rect(0, 78, 256, 114, C_GRASS1);
+    for (int i = 0; i < 9; i++) { int tx = 6 + i * 30, ty = 70 + (i % 2) * 6; ui_rect(tx + 6, ty + 12, 3, 8, C_WOOD); ui_rect(tx, ty, 15, 13, C_TREE_D); ui_rect(tx + 3, ty - 3, 9, 3, C_TREE_D); ui_rect(tx + 2, ty + 2, 5, 4, C_TREE_L); }
+    ui_text_big(32, 6, C_BRD_D, "WILD ZOO", 4); ui_text_big(30, 4, C_YELLOW, "WILD ZOO", 4);
+    ui_text_big(103, 38, C_WHITE, "DS", 2);
+    ui_button(36, 80, 184, 18, "CAREER  (5 scenarios)", B_NEW_CAREER, false);
+    ui_button(36, 102, 184, 18, "FREEFORM", B_NEW_FREE, false);
+    ui_rect(36, 122, 184, 14, C_PAN_D); ui_textf(42, 126, C_YELLOW, "Start money $%d", ff_money);
+    ui_button(180, 123, 18, 12, "-", B_FF_M, false); ui_button(200, 123, 18, 12, "+", B_FF_P, false);
+    static const char *ch[3] = { "PROFIT", "CROWD", "WELFARE" };
+    ui_text(36, 141, C_WHITE, "Challenges:");
+    for (int i = 0; i < 3; i++) ui_button(36 + i * 63, 151, 59, 15, ch[i], B_CH0 + i, false);
+    char cont[24]; snprintf(cont, sizeof cont, "CONTINUE slot %d", slot);
+    ui_button(36, 170, 126, 16, cont, B_CONT, false);
+    ui_button(166, 170, 54, 16, "SLOT", B_SLOT, false);
+    if (msgt > 0 && msg[0]) ui_text(4, 184, C_BRD_D, msg);
+}
+
+static void ui_disc(int cx0, int cy0, int r, int c)
+{
+    for (int y = -r; y <= r; y++) for (int x = -r; x <= r; x++) if (x * x + y * y <= r * r) ui_px(cx0 + x, cy0 + y, c);
+}
+static void ui_page_intro(void)
+{
+    int t = intro_t;
+    for (int i = 0; i < 12; i++) ui_rect(0, i * 8, 256, 8, C_SKYG + i);        // smooth dawn gradient
+    int sy = 112 - t * 34 / 500; if (sy < 80) sy = 80;                         // sun rises behind the hills
+    ui_disc(196, sy, 17, C_YEL2); ui_disc(196, sy, 12, C_WHITE);
+    for (int i = 0; i < 4; i++) ui_rect((i * 71 + t / 3) % 300 - 40, 20 + i * 12, 34, 6, C_WHITE);   // slow clouds
+    ui_rect(0, 96, 256, 96, C_GRASS2);
+    for (int i = 0; i < 7; i++) ui_rect(i * 44 - 20, 82 + (i % 3) * 5, 70, 20, C_GRASS3);              // rolling hills
+    ui_rect(0, 104, 256, 88, C_GRASS1);
+    for (int i = 0; i < 10; i++) { int tx = (i * 29 + 4) % 256, ty = 100 + (i % 3) * 7; ui_rect(tx + 5, ty + 9, 3, 7, C_WOOD); ui_rect(tx, ty, 13, 11, C_TREE_D); ui_rect(tx + 2, ty + 2, 5, 3, C_TREE_L); }
+    ui_rect(0, 152, 256, 40, C_PATH); ui_hline(0, 152, 256, C_PATH_D);
+    static const u8 parade[6] = { 0, 4, 1, 12, 8, 17 };                          // animals walking by
+    for (int i = 0; i < 6; i++) {
+        int ax = (t * 3 / 2 + i * 56) % 330 - 40, bob = ((t / 6 + i) & 1);
+        icon_animal_ex(ax, 154 + bob, parade[i], false, -1);
+    }
+    int ty = t < 80 ? -40 : (t < 160 ? -40 + (t - 80) * 70 / 80 : 30);          // title slides in
+    ui_text_big(31, ty + 2, C_BRD_D, "WILD ZOO", 4); ui_text_big(29, ty, C_YELLOW, "WILD ZOO", 4);
+    if (t >= 170) { ui_text_big(100, 62, C_BRD_D, "DS", 3); ui_text_big(99, 61, C_WHITE, "DS", 3); }
+    if (t >= 230) ui_text(58, 90, C_BRD_D, "Build. Care. Discover.");
+    if (t >= 320 && ((t / 24) & 1)) ui_text(76, 134, C_BRD_D, "TOUCH TO START");
+    if (t >= 320 && ((t / 24) & 1)) ui_text(75, 133, C_WHITE, "TOUCH TO START");
+    ui_fade = t < 60 ? t * 100 / 60 : 100;                                     // fade in from black
+}
+
+static void ui_page_splash(void)
+{
+    int t = splash_t;
+    ui_rect(0, 0, 256, 192, C_BRD_D);
+    ui_disc(128, 84, 46, C_GOLD_D); ui_disc(128, 84, 43, C_PAN_D);                         // emblem ring
+    ui_disc(128, 98, 17, C_GOLD);                                                          // paw: main pad
+    ui_disc(104, 76, 8, C_GOLD); ui_disc(120, 62, 8, C_GOLD); ui_disc(136, 62, 8, C_GOLD); ui_disc(152, 76, 8, C_GOLD);   // toes
+    ui_disc(128, 98, 10, C_GOLD_L);
+    int w = (int)strlen(STUDIO_NAME) * 12;
+    ui_text_big(128 - w / 2 + 1, 143, C_BRD_L, STUDIO_NAME, 2);
+    ui_text_big(128 - w / 2, 142, C_GOLD_L, STUDIO_NAME, 2);
+    ui_text(104, 164, C_GRAY, "PRESENTS");
+    ui_fade = t < 45 ? t * 100 / 45 : (t > 165 ? (210 - t) * 100 / 45 : 100);                // fade in, hold, fade out
+    if (ui_fade < 0) ui_fade = 0;
+}
+
+static void draw_ui(void)
+{
+    nbtn = 0;
+    ui_pal();
+    ui_rect(0, 0, 256, 192, C_PAN_D);                                  // clear: every page redraws everything
+    switch (page) {
+    case PG_MAP:   ui_page_map(); break;
+    case PG_FIN:   ui_page_fin(); break;
+    case PG_STAFF: ui_page_staff(); break;
+    case PG_RES:   ui_page_res(); break;
+    case PG_ANIM:  ui_page_zoo(); break;
+    case PG_SPLASH: ui_page_splash(); break;
+    case PG_INTRO: ui_page_intro(); break;
+    default:       ui_page_title(); break;
+    }
+    if (ui_gfx) { DC_FlushRange(ui, sizeof ui); dmaCopy(ui, ui_gfx, sizeof ui); }
+    dirty = false;
+}
+
+static void ui_action(int id)
+{
+    if (id >= B_PG0 && id < B_PG0 + 5) { page = id - B_PG0; }
+    else if (id == B_MENU) page = PG_TITLE;
+    else if (id >= B_TAB0 && id < B_TAB0 + 3) { cat = id - B_TAB0; sel = top = 0; }
+    else if (id >= B_ITEM0 && id < B_ITEM0 + 6) { if (top + id - B_ITEM0 < ncat[cat]) sel = top + id - B_ITEM0; }
+    else if (id == B_LIST_UP) { if (top > 0) top--; }
+    else if (id == B_LIST_DN) { if (top + 6 < ncat[cat]) top++; }
+    else if (id == B_TICKET_M) g.ticket = clampi(g.ticket - 1, 0, 30);
+    else if (id == B_TICKET_P) g.ticket = clampi(g.ticket + 1, 0, 30);
+    else if (id == B_LOAN_P) { if (g.loan < 5000) { g.loan += 1000; g.money += 1000; } }
+    else if (id == B_LOAN_M) { if (g.loan >= 1000 && g.money >= 1000) { g.loan -= 1000; g.money -= 1000; } }
+    else if (id >= B_STAFF_M && id < B_STAFF_M + 6) { u8 *c[6] = { &g.keep, &g.vet, &g.jan, &g.res, &g.mech, &g.guide }; int i = id - B_STAFF_M; *c[i] = clampi(*c[i] - 1, 0, 8); }
+    else if (id >= B_STAFF_P && id < B_STAFF_P + 6) { u8 *c[6] = { &g.keep, &g.vet, &g.jan, &g.res, &g.mech, &g.guide }; int i = id - B_STAFF_P; *c[i] = clampi(*c[i] + 1, 0, 8); }
+    else if (id >= B_PACK0 && id < B_PACK0 + NPACK) {
+        int p = id - B_PACK0;
+        if (p != rsel) rsel = p;
+        else if ((g.unlocked >> p) & 1) say("Already researched");
+        else if (g.rp < prp[p]) say("Not enough research points");
+        else if (pay(pmoney[p])) { g.rp -= prp[p]; g.unlocked |= 1 << p; say("Research complete!"); sfx(SFX_CHIME); }
+    }
+    else if (id == B_NEW_CAREER) { start_game(0, 0); return; }
+    else if (id == B_NEW_FREE)   { start_game(1, 0); return; }
+    else if (id == B_FF_M) ff_money = clampi(ff_money - 10000, 10000, 200000);
+    else if (id == B_FF_P) ff_money = clampi(ff_money + 10000, 10000, 200000);
+    else if (id >= B_CH0 && id < B_CH0 + 3) { start_game(2, id - B_CH0); return; }
+    else if (id == B_CONT) { if (load_game()) page = PG_MAP; }
+    else if (id == B_SLOT) slot = slot % 3 + 1;
+    else if (id == B_ZOO_UP) lscroll--;
+    else if (id == B_ZOO_DN) lscroll++;
+    sfx(SFX_CLICK);
+    dirty = true;
 }
 
 // ---------------------------------------------------------------- input
@@ -1150,11 +1832,19 @@ static void handle_input(void)
     if ((h & KEY_L) && (h & KEY_R) && (d & KEY_SELECT)) {           // try back-face culling if the DS shows gaps or flicker
         cull = (cull + 1) % 3; say(cull == 0 ? "Culling: off" : (cull == 1 ? "Culling: back" : "Culling: front")); return;
     }
-    if ((h & KEY_L) && (h & KEY_R) && (d & KEY_START)) { page = PG_TITLE; consoleClear(); dirty = true; return; }
-    if ((d & KEY_START) && page != PG_TITLE) { page = (page + 1) % 4; consoleClear(); dirty = true; }
+    if (page == PG_SPLASH) {                                         // any press skips the studio logo
+        if (d & (KEY_A | KEY_B | KEY_START | KEY_X | KEY_Y | KEY_TOUCH)) { page = PG_INTRO; intro_t = 0; ui_fade = 100; dirty = true; }
+        return;
+    }
+    if (page == PG_INTRO) {                                          // any press skips the intro
+        if (d & (KEY_A | KEY_B | KEY_START | KEY_X | KEY_Y | KEY_TOUCH)) { page = PG_TITLE; ui_fade = 100; rot = 0; zoom = 0; dirty = true; }
+        return;
+    }
+    if ((h & KEY_L) && (h & KEY_R) && (d & KEY_START)) { page = PG_TITLE; dirty = true; return; }
+    if ((d & KEY_START) && page != PG_TITLE) { page = (page + 1) % 5; dirty = true; }
     if (d & KEY_SELECT) save_game();
     if (d & KEY_X) { slot = slot % 3 + 1; dirty = true; }
-    if (d & KEY_Y) { if (load_game() && page == PG_TITLE) { page = PG_MAP; consoleClear(); } }
+    if (d & KEY_Y) { if (load_game() && page == PG_TITLE) page = PG_MAP; }
     if (d & KEY_B) { mus_on ^= 1; if (!mus_on && mus_ch >= 0) { soundKill(mus_ch); mus_ch = -1; } say(mus_on ? "Music on" : "Music off"); }
     if (d & KEY_A) { zoom = (zoom + 1) % 3; say(zoom == 0 ? "Zoom: far" : (zoom == 1 ? "Zoom: medium" : "Zoom: close")); }
     if (h & KEY_LEFT)  rot -= 2;
@@ -1169,54 +1859,21 @@ static void handle_input(void)
             if (d & KEY_L) { cat = (cat + 2) % 3; sel = top = 0; dirty = true; }
             if (d & KEY_R) { cat = (cat + 1) % 3; sel = top = 0; dirty = true; }
         }
-    } else if (page == PG_FIN) {
+    } else if (page == PG_ANIM) {
         if (d & KEY_UP)   { lscroll--; dirty = true; }
         if (d & KEY_DOWN) { lscroll++; dirty = true; }
     }
 
     if (h & KEY_TOUCH) {
         touchPosition t; touchRead(&t);
-        int col = t.px / 8, row = t.py / 8;
         bool press = d & KEY_TOUCH;
-        int dlt = (col >= 24) ? 1 : (col >= 18 ? -1 : 0);
-        if (page == PG_MAP) {
-            if (row >= 2 && row < 2 + W && col < 2 * W) apply_tool(col / 2, row - 2, press);
-            else if (press && row == 16) { cat = (col < 16) ? (cat + 2) % 3 : (cat + 1) % 3; sel = top = 0; dirty = true; sfx(SFX_CLICK); }
-            else if (press && row >= 17 && row <= 22 && top + row - 17 < ncat[cat]) { sel = top + row - 17; dirty = true; sfx(SFX_CLICK); }
-        } else if (page == PG_FIN && press) {
-            if (row == 2) g.ticket = clampi(g.ticket + dlt, 0, 30);
-            if (row == 3) {
-                if (dlt > 0 && g.loan < 5000) { g.loan += 1000; g.money += 1000; }
-                if (dlt < 0 && g.loan >= 1000 && g.money >= 1000) { g.loan -= 1000; g.money -= 1000; }
-            }
-            dirty = true;
-        } else if (page == PG_STAFF && press) {
-            if (row == 2) g.keep  = clampi(g.keep + dlt, 0, 8);
-            if (row == 3) g.vet   = clampi(g.vet + dlt, 0, 8);
-            if (row == 4) g.jan   = clampi(g.jan + dlt, 0, 8);
-            if (row == 5) g.res   = clampi(g.res + dlt, 0, 8);
-            if (row == 6) g.mech  = clampi(g.mech + dlt, 0, 8);
-            if (row == 7) g.guide = clampi(g.guide + dlt, 0, 8);
-            dirty = true;
-        } else if (page == PG_RES && press) {
-            int p = row - 4;
-            if (p >= 0 && p < NPACK) {
-                if (p != rsel) rsel = p;
-                else if ((g.unlocked >> p) & 1) say("Already researched");
-                else if (g.rp < prp[p]) say("Not enough research points");
-                else if (pay(pmoney[p])) {
-                    g.rp -= prp[p]; g.unlocked |= 1 << p; say("Research complete!"); sfx(SFX_CHIME);
+        if (page == PG_MAP && t.px >= 4 && t.px < 4 + W * 10 && t.py >= 18 && t.py < 18 + W * 10)
+            apply_tool((t.px - 4) / 10, (t.py - 18) / 10, press);                      // dragging paints terrain and paths
+        else if (press)
+            for (int i = nbtn - 1; i >= 0; i--)
+                if (t.px >= btns[i].x && t.px < btns[i].x + btns[i].w && t.py >= btns[i].y && t.py < btns[i].y + btns[i].h) {
+                    ui_action(btns[i].id); break;
                 }
-                dirty = true;
-            }
-        } else if (page == PG_TITLE && press) {
-            if (row == 3) start_game(0, 0);
-            else if (row == 5) start_game(1, 0);
-            else if (row == 6) { ff_money = clampi(ff_money + dlt * 10000, 10000, 200000); dirty = true; }
-            else if (row >= 8 && row <= 10) start_game(2, row - 8);
-            else if (row == 12) { if (load_game()) { page = PG_MAP; consoleClear(); } }
-            else if (row == 13) { slot = slot % 3 + 1; dirty = true; }
-        }
     }
 }
 
@@ -1224,22 +1881,37 @@ int main(void)
 {
     lcdMainOnTop();
     videoSetMode(MODE_0_3D);
-    videoSetModeSub(MODE_0_2D);
-    consoleDemoInit();
+    videoSetModeSub(MODE_5_2D | DISPLAY_BG3_ACTIVE);
+    vramSetBankC(VRAM_C_SUB_BG);
+    int bg = bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
+    ui_gfx = (u8 *)bgGetGfxPtr(bg);
     glInit();
     glEnable(GL_ANTIALIAS);
     soundEnable();
     fat_ok = fatInitDefault();
     srand(time(NULL));
-    new_game(1, 0);
-    page = PG_TITLE;
-    say("Welcome to Wild Zoo DS");
+    build_demo_zoo();
+    demo_mode = 1; page = PG_SPLASH; splash_t = 0; intro_t = 0;
 
     for (;;) {
         handle_input();
-        if (page != PG_TITLE) sim_frame();
+        if (page == PG_SPLASH) {
+            if (++splash_t >= 210) { page = PG_INTRO; intro_t = 0; ui_fade = 100; }
+            dirty = true;
+        }
+        if (page == PG_INTRO) {
+            intro_t++;
+            rot = intro_t; zoom = intro_t > 240 && intro_t < 480 ? 1 : 0;
+            cx = intro_t < 360 ? 9 : 8; cy = intro_t < 360 ? 3 : 10;
+            g.secs = (int)(DAYLEN * (5.0f + 4.0f * (intro_t > 600 ? 600 : intro_t) / 600.0f) / 24.0f);
+            if (intro_t == 150 && !intro_chime) { sfx(SFX_CHIME); intro_chime = 1; }
+            dirty = true;
+        } else if (page == PG_TITLE && demo_mode) { rot++; zoom = 0; }
+        if (page != PG_TITLE || demo_mode) sim_frame();
+        if (page == PG_INTRO && g.secs < DAYLEN * 5 / 24) g.secs = DAYLEN * 5 / 24;
         audio_frame();
         uf++;
+        if (page == PG_MAP && (uf & 7) == 0) dirty = true;               // keep the map view moving
         if (dirty && (uf & 3) == 0) draw_ui();
         draw_scene();
         swiWaitForVBlank();
