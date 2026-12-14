@@ -23,12 +23,12 @@ jobs:
       - name: Upload ROM (Actions tab > this run > Artifacts)
         uses: actions/upload-artifact@v4
         with:
-          name: wildzoo-nds
-          path: wildzoo.nds
+          name: ZooTycoon2UltimateCollection-nds
+          path: ZooTycoon2UltimateCollection.nds
           if-no-files-found: error
 
       - name: Attach ROM to release (only when a v* tag is pushed)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: wildzoo.nds
+          files: ZooTycoon2UltimateCollection.nds
